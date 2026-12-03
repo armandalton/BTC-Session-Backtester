@@ -5,40 +5,49 @@ on:
   workflow_dispatch:
     inputs:
       start_date:
-        description: "Start date UTC"
+        description: "Start date UTC (YYYY-MM-DD)"
         required: true
         default: "2026-10-03"
       end_date:
-        description: "Exclusive end date UTC"
+        description: "Exclusive end date UTC (YYYY-MM-DD)"
         required: true
         default: "2026-12-03"
 
 permissions:
   contents: read
 
+concurrency:
+  group: xt-btc-session-backtest
+  cancel-in-progress: false
+
 jobs:
   backtest:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Python
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: requirements.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          python -m pip install -r requirements.txt
+
+      - name: Check Python syntax
+        run: python -m py_compile backtest.py
 
       - name: Run backtest
         env:
-          START_DATE: ${{ inputs.start_date || '2026-10-03' }}
-          END_DATE: ${{ inputs.end_date || '2026-12-03' }}
+          START_DATE: ${{ inputs.start_date }}
+          END_DATE: ${{ inputs.end_date }}
           INITIAL_EQUITY: "200"
           RISK_PCT: "0.025"
           LEVERAGE: "10"
@@ -46,7 +55,9 @@ jobs:
           SLIPPAGE: "0.0001"
           STOP_BUFFER: "0.01"
           WINDOW_MINUTES: "90"
-        run: python backtest.py
+          MIN_COVERAGE: "98"
+          LOG_LEVEL: "INFO"
+        run: python -u backtest.py
 
       - name: Upload results
         if: always()
