@@ -1,0 +1,58 @@
+
+name: XT BTC Session Backtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      start_date:
+        description: "Start date UTC"
+        required: true
+        default: "2026-10-03"
+      end_date:
+        description: "Exclusive end date UTC"
+        required: true
+        default: "2026-12-03"
+
+permissions:
+  contents: read
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run backtest
+        env:
+          START_DATE: ${{ inputs.start_date || '2026-10-03' }}
+          END_DATE: ${{ inputs.end_date || '2026-12-03' }}
+          INITIAL_EQUITY: "200"
+          RISK_PCT: "0.025"
+          LEVERAGE: "10"
+          TAKER_FEE: "0.0005"
+          SLIPPAGE: "0.0001"
+          STOP_BUFFER: "0.01"
+          WINDOW_MINUTES: "90"
+        run: python backtest.py
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xt-btc-backtest-results
+          path: output/
+          if-no-files-found: warn
+          retention-days: 30
