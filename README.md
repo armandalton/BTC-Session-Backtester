@@ -1,27 +1,42 @@
-# XT BTCUSDT Session Backtest
+# XT BTCUSDT Session Backtester
+
+Python backtester for XT USDT-margined BTCUSDT 1-minute futures candles.
 
 ## Files
-- `backtest.py`: downloads public XT Futures 1m candles and runs the backtests.
-- `.github/workflows/backtest.yml`: runs it from GitHub Actions.
-- `requirements.txt`: Python dependencies.
+- `backtest.py`: downloads and validates XT candles, runs the strategy tests and writes reports.
+- `requirements.txt`: pinned major-version dependency ranges.
+- `.github/workflows/backtest.yml`: manually triggered GitHub Actions workflow.
 
-## Run
-1. Upload `backtest.py`, `requirements.txt`, and `.github/workflows/backtest.yml` to the root of your GitHub repository, preserving the workflow folder path.
-2. Open the repository's **Actions** tab.
-3. Select **XT BTC Session Backtest**.
-4. Click **Run workflow**. Default range is 2026-10-03 through 2026-12-02 UTC (end date is exclusive).
-5. When complete, open the run and download artifact `xt-btc-backtest-results`.
-6. Send `REPORT.md`, `summary.csv`, and `all_trades.csv` here for review.
+## Run on GitHub
+1. Keep `backtest.py` and `requirements.txt` in the repository root.
+2. Keep the workflow at `.github/workflows/backtest.yml` (exact path).
+3. Open **Actions**.
+4. Choose **XT BTC Session Backtest**.
+5. Click **Run workflow**, choose UTC start and exclusive end dates, then run.
+6. Download the `xt-btc-backtest-results` artifact.
 
-## Assumptions to review
-- London starts 08:00 local time; New York starts 09:30 local time; timezone/DST handled by Python.
-- 90-minute signal window.
-- Initial balance $200; risk 2.5% of current equity; leverage cap 10x.
-- Taker fee default 0.05% each side and adverse slippage default 0.01% each side. These are configurable assumptions, not a claim about your XT fee tier.
-- Stop buffer is 1% of structural stop distance.
-- Funding is NOT included in this first version. This is disclosed in the report.
-- Each strategy/session/RR test has its own independent equity curve.
-- The script refuses to publish a normal report if data coverage is below 98%.
+## Output files
+- `REPORT.md`
+- `summary.csv` and `summary.json`
+- `all_trades.csv`
+- `all_opportunities.csv`
+- `skipped_trades.csv`
+- `data_quality.json`
+- `config.json`
+- `xt_btcusdt_1m.csv`
+- equity curve PNGs (when closed trades exist)
 
-## Important
-The XT public kline API documents a maximum limit of 1500 candles per request and returns `t/o/h/l/c/a/v`. The script paginates automatically. If XT changes its response format or blocks GitHub-hosted requests, the Action will fail and show the error in its log; no fabricated data is used.
+## Strategy assumptions
+- London session: 08:00 Europe/London.
+- New York session: 09:30 America/New_York.
+- Signal window: 90 minutes.
+- Starting equity: $200 per strategy/RR experiment.
+- Risk: 2.5% of current equity; leverage cap: 10x.
+- Taker fee: 0.05% each side; adverse slippage: 0.01% each side.
+- Stop buffer: 1% of structural stop distance.
+- RR scenarios: 2R and 3R.
+- Funding is not included.
+- If SL and TP are both touched in one 1-minute candle, the backtest assumes SL first.
+- Data coverage below 98% causes the run to stop rather than publish misleading performance results.
+
+These are configurable modelling assumptions, not a representation of your XT account's actual fees or fills. Backtest results are historical simulations and do not predict future performance.
