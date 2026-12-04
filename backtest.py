@@ -1,7 +1,9 @@
+
 import os
+import numpy as np
 import pandas as pd
 
-from datetime import datetime, time, timedelta
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from config import (
@@ -15,8 +17,15 @@ from config import (
     OUTPUT_DIR,
     SYMBOL,
     EMA_PERIOD,
+    FAIL_ON_MISSING_CANDLES,
 )
 
+from xt_client import download_data
+
+
+# ==========================================
+# SESSION TIMESTAMPS
+# ==========================================
 
 def make_timestamp(day, clock, timezone_name):
 
@@ -57,31 +66,42 @@ def get_sessions(df):
             or current_day.weekday() < 5
         ):
 
-            for session_name, settings in SESSIONS.items():
+            for name, settings in SESSIONS.items():
 
-                start = make_timestamp(
+                session_start = make_timestamp(
                     current_day,
                     settings["start"],
                     settings["timezone"],
                 )
 
-                end = make_timestamp(
+                session_end = make_timestamp(
                     current_day,
                     settings["end"],
                     settings["timezone"],
                 )
 
                 sessions.append({
-                    "session": session_name,
+
+                    "session": name,
+
                     "date": str(current_day),
-                    "start": start,
-                    "end": end,
+
+                    "start": session_start,
+
+                    "end": session_end,
+
+                    "timezone": settings["timezone"],
+
                 })
 
         current_day += timedelta(days=1)
 
     return sessions
 
+
+# ==========================================
+# SIGNAL GENERATION
+# ==========================================
 
 def get_signal(df, session):
 
@@ -96,14 +116,18 @@ def get_signal(df, session):
         return None
 
     if candle["close"] > candle["ema20"]:
+
         direction = "BUY"
 
     elif candle["close"] < candle["ema20"]:
+
         direction = "SELL"
 
     else:
+
         return None
 
+    # Entry on the next candle open
     entry_time = start + pd.Timedelta(minutes=1)
 
     if entry_time not in df.index:
@@ -112,16 +136,39 @@ def get_signal(df, session):
     entry_candle = df.loc[entry_time]
 
     return {
-        **session,
+
+        "date": session["date"],
+
+        "session": session["session"],
+
+        "timezone": session["timezone"],
+
         "signal_time": start,
+
         "entry_time": entry_time,
+
+        "session_end": session["end"],
+
         "direction": direction,
-        "signal_open": candle["open"],
-        "signal_close": candle["close"],
-        "ema20": candle["ema20"],
-        "entry_price": entry_candle["open"],
+
+        "signal_open": float(candle["open"]),
+
+        "signal_high": float(candle["high"]),
+
+        "signal_low": float(candle["low"]),
+
+        "signal_close": float(candle["close"]),
+
+        "ema20": float(candle["ema20"]),
+
+        "entry_price": float(entry_candle["open"]),
+
     }
 
+
+# ==========================================
+# PNL CALCULATION
+# ==========================================
 
 def calculate_pnl(
     direction,
@@ -161,18 +208,35 @@ def calculate_pnl(
             entry_fill - exit_fill
         ) / entry_fill
 
-    fees = FEE_PER_SIDE * (
-        1 + exit_fill / entry_fill
+    entry_fee = FEE_PER_SIDE
+
+    exit_fee = (
+        FEE_PER_SIDE
+        * exit_fill / entry_fill
     )
 
-    net = gross - fees
+    total_fees = entry_fee + exit_fee
+
+    net = gross - total_fees
 
     return {
+
         "gross_pct": gross * 100,
-        "fee_pct": fees * 100,
+
+        "fee_pct": total_fees * 100,
+
         "net_pct": net * 100,
+
+        "entry_fill": entry_fill,
+
+        "exit_fill": exit_fill,
+
     }
 
+
+# ==========================================
+# TRADE SIMULATION
+# ==========================================
 
 def simulate_trade(
     df,
@@ -185,35 +249,41 @@ def simulate_trade(
 
     entry = signal["entry_price"]
 
-    if direction == "BUY":
-        stop_price = (
-            entry * (1 - stop_loss)
-            if stop_loss is not None
-            else None
-        )
+    if entry <= 0:
+        return None
 
-        target_price = (
-            entry * (1 + stop_loss * rr)
-            if stop_loss is not None
-            else None
-        )
+    # Calculate stop and target
+    if stop_loss is not None:
+
+        if direction == "BUY":
+
+            stop_price = (
+                entry * (1 - stop_loss)
+            )
+
+            target_price = (
+                entry * (1 + stop_loss * rr)
+            )
+
+        else:
+
+            stop_price = (
+                entry * (1 + stop_loss)
+            )
+
+            target_price = (
+                entry * (1 - stop_loss * rr)
+            )
 
     else:
-        stop_price = (
-            entry * (1 + stop_loss)
-            if stop_loss is not None
-            else None
-        )
 
-        target_price = (
-            entry * (1 - stop_loss * rr)
-            if stop_loss is not None
-            else None
-        )
+        stop_price = None
+        target_price = None
 
+    # Candles from entry until session end
     candles = df.loc[
         (df.index >= signal["entry_time"])
-        & (df.index < signal["end"])
+        & (df.index < signal["session_end"])
     ]
 
     if candles.empty:
@@ -223,66 +293,134 @@ def simulate_trade(
     exit_time = None
     exit_reason = None
 
-    for candle_time, candle in candles.iterrows():
+    # ======================================
+    # WALK FORWARD THROUGH EVERY CANDLE
+    # ======================================
 
-        if stop_loss is not None:
+    if stop_loss is not None:
+
+        for candle_time, candle in candles.iterrows():
+
+            candle_open = float(candle["open"])
+            candle_high = float(candle["high"])
+            candle_low = float(candle["low"])
 
             if direction == "BUY":
 
                 stop_hit = (
-                    candle["low"] <= stop_price
+                    candle_low <= stop_price
                 )
 
                 target_hit = (
-                    candle["high"] >= target_price
+                    candle_high >= target_price
                 )
 
             else:
 
                 stop_hit = (
-                    candle["high"] >= stop_price
+                    candle_high >= stop_price
                 )
 
                 target_hit = (
-                    candle["low"] <= target_price
+                    candle_low <= target_price
                 )
 
+            # Both levels touched in the same candle
             if stop_hit and target_hit:
 
                 if STOP_FIRST_IF_BOTH_HIT:
 
-                    exit_price = stop_price
+                    # Stop gap protection
+                    if direction == "BUY":
+                        exit_price = min(
+                            stop_price,
+                            candle_open
+                        )
+                    else:
+                        exit_price = max(
+                            stop_price,
+                            candle_open
+                        )
+
                     exit_reason = "STOP_BOTH_HIT"
 
                 else:
 
                     exit_price = target_price
+
                     exit_reason = "TARGET_BOTH_HIT"
 
-                exit_time = candle_time
+                exit_time = (
+                    candle_time
+                    + pd.Timedelta(minutes=1)
+                )
+
                 break
 
+            # Stop loss
             if stop_hit:
 
-                exit_price = stop_price
+                if direction == "BUY":
+
+                    exit_price = min(
+                        stop_price,
+                        candle_open
+                    )
+
+                else:
+
+                    exit_price = max(
+                        stop_price,
+                        candle_open
+                    )
+
                 exit_reason = "STOP"
-                exit_time = candle_time
+
+                exit_time = (
+                    candle_time
+                    + pd.Timedelta(minutes=1)
+                )
+
                 break
 
+            # Take profit
             if target_hit:
 
                 exit_price = target_price
+
                 exit_reason = "TARGET"
-                exit_time = candle_time
+
+                exit_time = (
+                    candle_time
+                    + pd.Timedelta(minutes=1)
+                )
+
                 break
+
+    # ======================================
+    # SESSION END EXIT
+    # ======================================
 
     if exit_price is None:
 
         last_candle = candles.iloc[-1]
 
-        exit_price = last_candle["close"]
-        exit_time = candles.index[-1]
+        last_time = candles.index[-1]
+
+        exit_price = float(
+            last_candle["close"]
+        )
+
+        exit_time = (
+            last_time
+            + pd.Timedelta(minutes=1)
+        )
+
         exit_reason = "SESSION_END"
+
+    # ======================================
+    # PNL
+    # ======================================
 
     pnl = calculate_pnl(
         direction,
@@ -290,17 +428,33 @@ def simulate_trade(
         exit_price,
     )
 
+    hold_minutes = (
+        exit_time - signal["entry_time"]
+    ).total_seconds() / 60
+
     return {
+
         "date": signal["date"],
+
         "session": signal["session"],
+
         "direction": direction,
 
         "signal_time": signal["signal_time"],
+
         "entry_time": signal["entry_time"],
+
         "exit_time": exit_time,
 
+        "session_end": signal["session_end"],
+
         "entry_price": entry,
+
+        "entry_fill": pnl["entry_fill"],
+
         "exit_price": exit_price,
+
+        "exit_fill": pnl["exit_fill"],
 
         "stop_loss_pct": (
             stop_loss * 100
@@ -311,35 +465,49 @@ def simulate_trade(
         "risk_reward": rr,
 
         "stop_price": stop_price,
+
         "target_price": target_price,
 
         "exit_reason": exit_reason,
 
         "gross_pct": pnl["gross_pct"],
+
         "fee_pct": pnl["fee_pct"],
+
         "net_pct": pnl["net_pct"],
 
-        "hold_minutes": (
-            exit_time - signal["entry_time"]
-        ).total_seconds() / 60,
+        "hold_minutes": hold_minutes,
 
         "symbol": SYMBOL,
+
         "ema_period": EMA_PERIOD,
+
+        "config": (
+            f"SL_{stop_loss * 100:.1f}_RR_{rr}"
+            if stop_loss is not None
+            else "SESSION_END_ONLY"
+        ),
+
     }
 
 
+# ==========================================
+# BUILD ALL CONFIGURATIONS
+# ==========================================
+
 def build_all_results(df):
+
+    all_sessions = get_sessions(df)
 
     signals = []
 
-    sessions = get_sessions(df)
+    missing_starts = []
 
-    print(
-        "Checking session signals:",
-        len(sessions)
-    )
+    print("\n================================")
+    print("SIGNAL GENERATION")
+    print("================================")
 
-    for session in sessions:
+    for session in all_sessions:
 
         signal = get_signal(
             df,
@@ -347,24 +515,48 @@ def build_all_results(df):
         )
 
         if signal is not None:
+
             signals.append(signal)
 
-    print(
-        "Valid trades:",
-        len(signals)
-    )
+        elif session["start"] in df.index:
 
-    signal_df = pd.DataFrame(signals)
+            missing_starts.append({
+                "date": session["date"],
+                "session": session["session"],
+                "reason": "EMA unavailable or equal to close",
+            })
 
-    if signal_df.empty:
+        else:
+
+            missing_starts.append({
+                "date": session["date"],
+                "session": session["session"],
+                "reason": "Session start candle missing",
+            })
+
+    if not signals:
+
         raise RuntimeError(
-            "No valid signals found."
+            "No valid trading signals found."
         )
 
-    signal_df.to_csv(
+    signals_df = pd.DataFrame(signals)
+
+    signals_df.to_csv(
         f"{OUTPUT_DIR}/signals.csv",
         index=False,
     )
+
+    pd.DataFrame(
+        missing_starts
+    ).to_csv(
+        f"{OUTPUT_DIR}/missing_session_signals.csv",
+        index=False,
+    )
+
+    print("Sessions checked:", len(all_sessions))
+    print("Valid signals:", len(signals))
+    print("Missing/invalid signals:", len(missing_starts))
 
     all_results = []
 
@@ -374,24 +566,26 @@ def build_all_results(df):
         + 1
     )
 
-    print(
-        "Running configurations:",
-        total_configs
-    )
+    config_number = 0
 
-    # =========================
-    # STOP LOSS + RR TESTS
-    # =========================
+    # ======================================
+    # ALL STOP / RR COMBINATIONS
+    # ======================================
 
     for stop in STOP_LOSSES:
 
         for rr in RISK_REWARDS:
 
+            config_number += 1
+
             config_name = (
                 f"SL_{stop * 100:.1f}_RR_{rr}"
             )
 
-            print("Testing:", config_name)
+            print(
+                f"\n[{config_number}/{total_configs}] "
+                f"Testing {config_name}"
+            )
 
             for signal in signals:
 
@@ -402,17 +596,19 @@ def build_all_results(df):
                     rr=rr,
                 )
 
-                if result:
-
-                    result["config"] = config_name
-
+                if result is not None:
                     all_results.append(result)
 
-    # =========================
-    # SESSION END EXIT
-    # =========================
+    # ======================================
+    # SESSION END ONLY
+    # ======================================
 
-    print("Testing: SESSION_END_ONLY")
+    config_number += 1
+
+    print(
+        f"\n[{config_number}/{total_configs}] "
+        "Testing SESSION_END_ONLY"
+    )
 
     for signal in signals:
 
@@ -423,15 +619,22 @@ def build_all_results(df):
             rr=None,
         )
 
-        if result:
-
-            result["config"] = "SESSION_END_ONLY"
-
+        if result is not None:
             all_results.append(result)
+
+    if not all_results:
+
+        raise RuntimeError(
+            "No backtest results generated."
+        )
 
     results_df = pd.DataFrame(
         all_results
     )
+
+    results_df = results_df.sort_values(
+        ["exit_time", "entry_time"]
+    ).reset_index(drop=True)
 
     results_df.to_csv(
         f"{OUTPUT_DIR}/all_trades.csv",
@@ -441,131 +644,174 @@ def build_all_results(df):
     return results_df
 
 
-def create_summary(results):
+# ==========================================
+# PERFORMANCE METRICS
+# ==========================================
 
-    summary = []
+def calculate_metrics(group):
 
-    for config, group in results.groupby("config"):
+    group = group.sort_values(
+        ["exit_time", "entry_time"]
+    )
 
-        pnl = group["net_pct"]
+    pnl = group["net_pct"]
 
-        winners = group[pnl > 0]
-        losers = group[pnl < 0]
+    wins = pnl[pnl > 0]
 
-        gross_profit = winners["net_pct"].sum()
+    losses = pnl[pnl < 0]
 
-        gross_loss = abs(
-            losers["net_pct"].sum()
-        )
+    gross_profit = wins.sum()
+
+    gross_loss = abs(losses.sum())
+
+    if gross_loss > 0:
 
         profit_factor = (
             gross_profit / gross_loss
-            if gross_loss > 0
-            else float("inf")
         )
 
-        equity = (
-            1 + group["net_pct"] / 100
-        ).cumprod()
+    elif gross_profit > 0:
 
-        drawdown = (
-            equity / equity.cummax() - 1
-        ) * 100
+        profit_factor = float("inf")
 
-        summary.append({
+    else:
 
-            "config": config,
+        profit_factor = 0
 
-            "total_trades": len(group),
+    # Sequential trade-level equity curve.
+    # This assumes full-equity reinvestment per trade.
+    equity = (
+        1 + pnl / 100
+    ).cumprod()
 
-            "wins": len(winners),
+    drawdown = (
+        equity / equity.cummax() - 1
+    ) * 100
 
-            "losses": len(losers),
+    compounded_return = (
+        equity.iloc[-1] - 1
+    ) * 100
 
-            "win_rate_pct": (
-                len(winners) / len(group) * 100
-            ),
+    return {
 
-            "total_net_pct": pnl.sum(),
+        "total_trades": len(group),
 
-            "average_net_pct": pnl.mean(),
+        "wins": len(wins),
 
-            "median_net_pct": pnl.median(),
+        "losses": len(losses),
 
-            "best_trade_pct": pnl.max(),
+        "breakeven": (pnl == 0).sum(),
 
-            "worst_trade_pct": pnl.min(),
+        "win_rate_pct": (
+            len(wins) / len(group) * 100
+        ),
 
-            "profit_factor": profit_factor,
+        "total_net_pct": pnl.sum(),
 
-            "max_drawdown_pct": drawdown.min(),
+        "compounded_return_pct": compounded_return,
 
-            "average_hold_minutes": (
-                group["hold_minutes"].mean()
-            ),
+        "average_net_pct": pnl.mean(),
 
-            "total_fees_pct": group["fee_pct"].sum(),
+        "median_net_pct": pnl.median(),
 
-            "session_end_exits": (
-                group["exit_reason"] == "SESSION_END"
-            ).sum(),
+        "best_trade_pct": pnl.max(),
 
-        })
+        "worst_trade_pct": pnl.min(),
 
-    summary_df = pd.DataFrame(summary)
+        "profit_factor": profit_factor,
 
-    summary_df = summary_df.sort_values(
-        "total_net_pct",
+        "max_drawdown_pct": drawdown.min(),
+
+        "average_hold_minutes": (
+            group["hold_minutes"].mean()
+        ),
+
+        "total_fees_pct": group["fee_pct"].sum(),
+
+        "stop_exits": (
+            group["exit_reason"]
+            .isin(["STOP", "STOP_BOTH_HIT"])
+            .sum()
+        ),
+
+        "target_exits": (
+            group["exit_reason"]
+            .isin(["TARGET", "TARGET_BOTH_HIT"])
+            .sum()
+        ),
+
+        "session_end_exits": (
+            group["exit_reason"] == "SESSION_END"
+        ).sum(),
+
+        "average_winner_pct": (
+            wins.mean() if len(wins) else 0
+        ),
+
+        "average_loser_pct": (
+            losses.mean() if len(losses) else 0
+        ),
+
+    }
+
+
+# ==========================================
+# MAIN SUMMARY
+# ==========================================
+
+def create_summary(results):
+
+    rows = []
+
+    for config, group in results.groupby("config"):
+
+        metrics = calculate_metrics(group)
+
+        metrics["config"] = config
+
+        rows.append(metrics)
+
+    summary = pd.DataFrame(rows)
+
+    summary = summary.sort_values(
+        "compounded_return_pct",
         ascending=False,
     )
 
-    summary_df.to_csv(
+    summary.to_csv(
         f"{OUTPUT_DIR}/summary.csv",
         index=False,
     )
 
-    return summary_df
+    return summary
 
+
+# ==========================================
+# SESSION SUMMARY
+# ==========================================
 
 def create_session_summary(results):
 
-    grouped = results.groupby(
-        ["config", "session"]
-    )
-
     rows = []
 
-    for (config, session), group in grouped:
+    for (config, session), group in results.groupby(
+        ["config", "session"]
+    ):
 
-        pnl = group["net_pct"]
+        metrics = calculate_metrics(group)
 
-        rows.append({
+        metrics["config"] = config
 
-            "config": config,
+        metrics["session"] = session
 
-            "session": session,
-
-            "trades": len(group),
-
-            "wins": (pnl > 0).sum(),
-
-            "losses": (pnl < 0).sum(),
-
-            "win_rate_pct": (
-                pnl.gt(0).mean() * 100
-            ),
-
-            "net_profit_pct": pnl.sum(),
-
-            "average_profit_pct": pnl.mean(),
-
-            "best_trade_pct": pnl.max(),
-
-            "worst_trade_pct": pnl.min(),
-
-        })
+        rows.append(metrics)
 
     output = pd.DataFrame(rows)
+
+    output = output.sort_values(
+        ["session", "compounded_return_pct"],
+        ascending=[True, False],
+    )
 
     output.to_csv(
         f"{OUTPUT_DIR}/session_summary.csv",
@@ -575,6 +821,83 @@ def create_session_summary(results):
     return output
 
 
+# ==========================================
+# DIRECTION SUMMARY
+# ==========================================
+
+def create_direction_summary(results):
+
+    rows = []
+
+    for (
+        config,
+        session,
+        direction
+    ), group in results.groupby(
+        ["config", "session", "direction"]
+    ):
+
+        metrics = calculate_metrics(group)
+
+        metrics["config"] = config
+
+        metrics["session"] = session
+
+        metrics["direction"] = direction
+
+        rows.append(metrics)
+
+    output = pd.DataFrame(rows)
+
+    output.to_csv(
+        f"{OUTPUT_DIR}/direction_summary.csv",
+        index=False,
+    )
+
+    return output
+
+
+# ==========================================
+# MONTHLY SUMMARY
+# ==========================================
+
+def create_monthly_summary(results):
+
+    data = results.copy()
+
+    data["month"] = pd.to_datetime(
+        data["entry_time"],
+        utc=True,
+    ).dt.strftime("%Y-%m")
+
+    rows = []
+
+    for (config, month), group in data.groupby(
+        ["config", "month"]
+    ):
+
+        metrics = calculate_metrics(group)
+
+        metrics["config"] = config
+
+        metrics["month"] = month
+
+        rows.append(metrics)
+
+    output = pd.DataFrame(rows)
+
+    output.to_csv(
+        f"{OUTPUT_DIR}/monthly_summary.csv",
+        index=False,
+    )
+
+    return output
+
+
+# ==========================================
+# MAIN
+# ==========================================
+
 def main():
 
     os.makedirs(
@@ -582,11 +905,45 @@ def main():
         exist_ok=True,
     )
 
-    from xt_client import download_data
+    print("\n================================")
+    print("BTC SESSION EMA20 BACKTEST")
+    print("================================")
 
+    print("Symbol:", SYMBOL)
+    print("EMA:", EMA_PERIOD)
+    print("Stop losses:", STOP_LOSSES)
+    print("Risk rewards:", RISK_REWARDS)
+
+    # Download XT data
     df = download_data()
 
+    if df.empty:
+
+        raise RuntimeError(
+            "Empty market dataframe."
+        )
+
+    if FAIL_ON_MISSING_CANDLES:
+
+        quality = pd.read_csv(
+            f"{OUTPUT_DIR}/data_quality.csv"
+        )
+
+        if int(quality.iloc[0]["missing_candles"]) > 0:
+
+            raise RuntimeError(
+                "Data quality validation failed."
+            )
+
+    print("\n================================")
+    print("BACKTEST START")
+    print("================================")
+
+    print("Candles:", len(df))
+
     results = build_all_results(df)
+
+    print("\nCreating reports...")
 
     summary = create_summary(results)
 
@@ -594,29 +951,63 @@ def main():
         results
     )
 
-    print("\n==========================")
-    print("MAIN RESULTS")
-    print("==========================")
+    direction_summary = create_direction_summary(
+        results
+    )
+
+    monthly_summary = create_monthly_summary(
+        results
+    )
+
+    print("\n================================")
+    print("OVERALL RESULTS")
+    print("================================")
 
     print(
         summary.to_string(index=False)
     )
 
-    print("\n==========================")
+    print("\n================================")
     print("SESSION RESULTS")
-    print("==========================")
+    print("================================")
 
     print(
         session_summary.to_string(index=False)
     )
 
-    print("\nCompleted successfully.")
+    print("\n================================")
+    print("DIRECTION RESULTS")
+    print("================================")
 
     print(
-        "Results saved in:",
-        OUTPUT_DIR
+        direction_summary.to_string(index=False)
     )
+
+    print("\n================================")
+    print("MONTHLY RESULTS")
+    print("================================")
+
+    print(
+        monthly_summary.to_string(index=False)
+    )
+
+    print("\n================================")
+    print("BACKTEST COMPLETED")
+    print("================================")
+
+    print("Total trades:", len(results))
+
+    print("Configurations:", results["config"].nunique())
+
+    print("Output directory:", OUTPUT_DIR)
+
+    print("\nGenerated files:")
+
+    for filename in sorted(os.listdir(OUTPUT_DIR)):
+
+        print(" -", filename)
 
 
 if __name__ == "__main__":
+
     main()
