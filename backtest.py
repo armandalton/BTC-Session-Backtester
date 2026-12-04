@@ -146,6 +146,19 @@ def fetch_klines(start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
         newest = max(page_times)
         next_cursor = newest + minute
         if next_cursor <= cursor:
+            # XT may omit the final requested candle even when the requested
+            # endTime is the last minute of the range. Stop pagination only at
+            # that exact terminal boundary; validate_data() will still enforce
+            # MIN_COVERAGE and reject materially incomplete datasets.
+            if cursor >= end - minute:
+                LOG.warning(
+                    "XT did not return the final requested candle at %s "
+                    "(newest received: %s). Ending pagination; data coverage "
+                    "will be checked before running the backtest.",
+                    cursor,
+                    newest,
+                )
+                break
             raise RuntimeError(
                 f"Pagination stalled at {cursor}; newest candle was {newest}. "
                 "Stopping to avoid an infinite loop."
