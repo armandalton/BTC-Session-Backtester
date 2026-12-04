@@ -1,22 +1,23 @@
-from datetime import datetime, timezone
 
-# =========================
-# MARKET
-# =========================
+# ==========================================
+# BTC SESSION EMA20 BACKTEST CONFIGURATION
+# ==========================================
 
 BASE_URL = "https://fapi.xt.com"
+
 SYMBOL = "btc_usdt"
 INTERVAL = "1m"
 
-# 6 months of historical data
 MONTHS_BACK = 6
 
-# EMA
 EMA_PERIOD = 20
+WARMUP_DAYS = 3
 
-# =========================
-# SESSIONS
-# =========================
+# XT API maximum candle limit
+API_LIMIT = 1500
+
+# Session times are local to each market.
+# DST is automatically handled.
 
 SESSIONS = {
     "TOKYO": {
@@ -24,11 +25,13 @@ SESSIONS = {
         "start": "09:00",
         "end": "18:00",
     },
+
     "LONDON": {
         "timezone": "Europe/London",
         "start": "08:00",
         "end": "17:00",
     },
+
     "NEW_YORK": {
         "timezone": "America/New_York",
         "start": "08:00",
@@ -36,29 +39,33 @@ SESSIONS = {
     },
 }
 
-# Crypto trades 7 days a week.
 INCLUDE_WEEKENDS = True
 
-# =========================
-# BACKTEST
-# =========================
+# Stop loss configurations
+STOP_LOSSES = [
+    0.005,
+    0.010,
+    0.015,
+]
 
-STOP_LOSSES = [0.005, 0.01, 0.015]
+# Risk / Reward configurations
+RISK_REWARDS = [
+    2,
+    3,
+]
 
-RISK_REWARDS = [2, 3]
-
-# Previous backtest assumptions
+# Trading costs
 FEE_PER_SIDE = 0.0005
 SLIPPAGE_PER_SIDE = 0.0001
 
-# Conservative same-candle execution
+# If stop and target are both hit
+# in one candle, stop wins.
 STOP_FIRST_IF_BOTH_HIT = True
 
-# Initial EMA warmup history
-WARMUP_DAYS = 3
+# Data quality
+FAIL_ON_MISSING_CANDLES = True
 
-# =========================
-# OUTPUT
-# =========================
-
+# Output
 OUTPUT_DIR = "output"
+
+# All calculations use UTC internally.
