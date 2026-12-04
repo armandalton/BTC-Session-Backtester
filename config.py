@@ -63,7 +63,10 @@ SLIPPAGE_PER_SIDE = 0.0001
 STOP_FIRST_IF_BOTH_HIT = True
 
 # Data quality
-FAIL_ON_MISSING_CANDLES = True
+# Do not stop the entire backtest because
+# of a small number of missing candles.
+# Missing candles are still reported.
+FAIL_ON_MISSING_CANDLES = False
 
 # Output
 OUTPUT_DIR = "output"
